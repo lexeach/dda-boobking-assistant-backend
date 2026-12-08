@@ -11,6 +11,7 @@
     .login-box { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
     input { padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 14px; }
     button { padding: 8px 12px; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 13px; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
     .btn-primary { background: #2563eb; color: #fff; }
     .btn-approve { background: #16a34a; color: #fff; }
     .btn-block { background: #dc2626; color: #fff; }
@@ -23,7 +24,7 @@
     .approved { background: #dcfce7; color: #166534; }
     .pending { background: #fef3c7; color: #92400e; }
     .blocked { background: #fee2e2; color: #991b1b; }
-    .msg { font-size: 13px; color: #dc2626; margin-bottom: 10px; }
+    .msg { font-size: 13px; color: #dc2626; margin-bottom: 10px; min-height: 18px; }
   </style>
 </head>
 <body>
@@ -34,13 +35,13 @@
     <div id="loginSection" class="login-box">
       <input id="email" type="email" placeholder="Admin Email" />
       <input id="password" type="password" placeholder="Admin Password" />
-      <button id="loginBtn" class="btn-primary">Admin Login</button>
+      <button id="loginBtn" class="btn-primary" type="button">Admin Login</button>
     </div>
 
     <div id="dashboardSection" style="display: none;">
       <div style="display: flex; justify-content: space-between; align-items: center;">
-        <button id="refreshBtn" class="btn-primary">Refresh Users</button>
-        <button id="logoutBtn" class="btn-logout">Logout</button>
+        <button id="refreshBtn" class="btn-primary" type="button">Refresh Users</button>
+        <button id="logoutBtn" class="btn-logout" type="button">Logout</button>
       </div>
       <table>
         <thead>
@@ -64,85 +65,125 @@
     const dashboardSection = document.getElementById("dashboardSection");
     const usersBody = document.getElementById("usersBody");
 
+    function setMessage(text, isError = true) {
+      msgEl.style.color = isError ? "#dc2626" : "#15803d";
+      msgEl.textContent = text || "";
+    }
+
     function getToken() {
       return localStorage.getItem("dda_admin_token") || "";
     }
 
+    function escapeHtml(str) {
+      return String(str ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
     async function loadUsers() {
-      msgEl.textContent = "";
-      const res = await fetch("/api/admin/users", {
-        headers: { Authorization: `Bearer ${getToken()}` }
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        msgEl.textContent = data.message || "Error loading users";
-        if (res.status === 401 || res.status === 403) {
-          localStorage.removeItem("dda_admin_token");
-          loginSection.style.display = "flex";
-          dashboardSection.style.display = "none";
+      setMessage("");
+      try {
+        const res = await fetch("/api/admin/users", {
+          headers: { Authorization: `Bearer ${getToken()}` }
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setMessage(data.message || "Error loading users", true);
+          if (res.status === 401 || res.status === 403) {
+            localStorage.removeItem("dda_admin_token");
+            loginSection.style.display = "flex";
+            dashboardSection.style.display = "none";
+          }
+          return;
         }
-        return;
-      }
 
-      usersBody.innerHTML = "";
-      for (const u of data.users) {
-        const tr = document.createElement("tr");
-        tr.innerHTML = `
-          <td>${u.id}</td>
-          <td>${u.name}</td>
-          <td>${u.email}</td>
-          <td>${u.role}</td>
-          <td><span class="badge ${u.status}">${u.status}</span></td>
-          <td style="display:flex; gap:6px;">
-            <button class="btn-approve" onclick="setStatus(${u.id}, 'approved')">Approve</button>
-            <button class="btn-pending" onclick="setStatus(${u.id}, 'pending')">Pending</button>
-            <button class="btn-block" onclick="setStatus(${u.id}, 'blocked')">Block</button>
-          </td>
-        `;
-        usersBody.appendChild(tr);
+        usersBody.innerHTML = "";
+        for (const u of (data.users || [])) {
+          const safeId = escapeHtml(u.id);
+          const safeStatus = ["approved", "pending", "blocked"].includes(u.status) ? u.status : "pending";
+          const tr = document.createElement("tr");
+          tr.innerHTML = `
+            <td>${safeId}</td>
+            <td>${escapeHtml(u.name)}</td>
+            <td>${escapeHtml(u.email)}</td>
+            <td>${escapeHtml(u.role)}</td>
+            <td><span class="badge ${safeStatus}">${escapeHtml(safeStatus)}</span></td>
+            <td style="display:flex; gap:6px;">
+              <button class="btn-approve" type="button" data-id="${safeId}" data-status="approved">Approve</button>
+              <button class="btn-pending" type="button" data-id="${safeId}" data-status="pending">Pending</button>
+              <button class="btn-block" type="button" data-id="${safeId}" data-status="blocked">Block</button>
+            </td>
+          `;
+          usersBody.appendChild(tr);
+        }
+      } catch (err) {
+        setMessage("Network error while loading users.", true);
       }
     }
 
-    async function setStatus(userId, status) {
-      const res = await fetch(`/api/admin/users/${userId}`, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${getToken()}`
-        },
-        body: JSON.stringify({ status })
-      });
-      if (res.ok) {
-        loadUsers();
-      } else {
-        const data = await res.json();
-        msgEl.textContent = data.message || "Update failed";
+    usersBody.addEventListener("click", async (e) => {
+      const btn = e.target.closest("button[data-id][data-status]");
+      if (!btn) return;
+
+      const userId = btn.getAttribute("data-id");
+      const status = btn.getAttribute("data-status");
+      setMessage("");
+
+      const rowButtons = btn.parentElement ? Array.from(btn.parentElement.querySelectorAll("button")) : [btn];
+      rowButtons.forEach((b) => (b.disabled = true));
+
+      try {
+        const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}`, {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${getToken()}`
+          },
+          body: JSON.stringify({ status })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+          setMessage(`User status updated to "${status}".`, false);
+          await loadUsers();
+        } else {
+          setMessage(data.message || `Update failed (HTTP ${res.status})`, true);
+          rowButtons.forEach((b) => (b.disabled = false));
+        }
+      } catch (err) {
+        setMessage("Network error while updating status.", true);
+        rowButtons.forEach((b) => (b.disabled = false));
       }
-    }
+    });
 
     document.getElementById("loginBtn").addEventListener("click", async () => {
-      msgEl.textContent = "";
+      setMessage("");
       const email = document.getElementById("email").value.trim();
       const password = document.getElementById("password").value;
 
-      const res = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password })
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        msgEl.textContent = data.message || "Login failed";
-        return;
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          setMessage(data.message || "Login failed", true);
+          return;
+        }
+        if (data.user?.role !== "admin") {
+          setMessage("This account is not an Admin.", true);
+          return;
+        }
+        localStorage.setItem("dda_admin_token", data.token);
+        loginSection.style.display = "none";
+        dashboardSection.style.display = "block";
+        loadUsers();
+      } catch (err) {
+        setMessage("Network error during login.", true);
       }
-      if (data.user.role !== "admin") {
-        msgEl.textContent = "This account is not an Admin.";
-        return;
-      }
-      localStorage.setItem("dda_admin_token", data.token);
-      loginSection.style.display = "none";
-      dashboardSection.style.display = "block";
-      loadUsers();
     });
 
     document.getElementById("refreshBtn").addEventListener("click", loadUsers);
@@ -150,6 +191,7 @@
       localStorage.removeItem("dda_admin_token");
       loginSection.style.display = "flex";
       dashboardSection.style.display = "none";
+      setMessage("Logged out.", false);
     });
 
     if (getToken()) {
