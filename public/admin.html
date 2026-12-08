@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DDA Assistant - Admin Panel</title>
+  <style>
+    body { font-family: Arial, sans-serif; background: #f3f4f6; margin: 0; padding: 24px; color: #111827; }
+    .container { max-width: 960px; margin: 0 auto; background: #fff; padding: 20px; border-radius: 10px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+    h1 { margin-top: 0; font-size: 20px; }
+    .login-box { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
+    input { padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 14px; }
+    button { padding: 8px 12px; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 13px; }
+    .btn-primary { background: #2563eb; color: #fff; }
+    .btn-approve { background: #16a34a; color: #fff; }
+    .btn-block { background: #dc2626; color: #fff; }
+    .btn-pending { background: #d97706; color: #fff; }
+    .btn-logout { background: #6b7280; color: #fff; }
+    table { width: 100%; border-collapse: collapse; margin-top: 14px; font-size: 13px; }
+    th, td { border: 1px solid #e5e7eb; padding: 10px; text-align: left; }
+    th { background: #f9fafb; }
+    .badge { padding: 3px 8px; border-radius: 12px; font-weight: bold; font-size: 11px; text-transform: uppercase; }
+    .approved { background: #dcfce7; color: #166534; }
+    .pending { background: #fef3c7; color: #92400e; }
+    .blocked { background: #fee2e2; color: #991b1b; }
+    .msg { font-size: 13px; color: #dc2626; margin-bottom: 10px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>DDA Booking Assistant — Admin User Control</h1>
+    <div id="msg" class="msg"></div>
+
+    <div id="loginSection" class="login-box">
+      <input id="email" type="email" placeholder="Admin Email" />
+      <input id="password" type="password" placeholder="Admin Password" />
+      <button id="loginBtn" class="btn-primary">Admin Login</button>
+    </div>
+
+    <div id="dashboardSection" style="display: none;">
+      <div style="display: flex; justify-content: space-between; align-items: center;">
+        <button id="refreshBtn" class="btn-primary">Refresh Users</button>
+        <button id="logoutBtn" class="btn-logout">Logout</button>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>ID</th>
+            <th>Name</th>
+            <th>Email</th>
+            <th>Role</th>
+            <th>Status</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="usersBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    const msgEl = document.getElementById("msg");
+    const loginSection = document.getElementById("loginSection");
+    const dashboardSection = document.getElementById("dashboardSection");
+    const usersBody = document.getElementById("usersBody");
+
+    function getToken() {
+      return localStorage.getItem("dda_admin_token") || "";
+    }
+
+    async function loadUsers() {
+      msgEl.textContent = "";
+      const res = await fetch("/api/admin/users", {
+        headers: { Authorization: `Bearer ${getToken()}` }
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        msgEl.textContent = data.message || "Error loading users";
+        if (res.status === 401 || res.status === 403) {
+          localStorage.removeItem("dda_admin_token");
+          loginSection.style.display = "flex";
+          dashboardSection.style.display = "none";
+        }
+        return;
+      }
+
+      usersBody.innerHTML = "";
+      for (const u of data.users) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td>${u.id}</td>
+          <td>${u.name}</td>
+          <td>${u.email}</td>
+          <td>${u.role}</td>
+          <td><span class="badge ${u.status}">${u.status}</span></td>
+          <td style="display:flex; gap:6px;">
+            <button class="btn-approve" onclick="setStatus(${u.id}, 'approved')">Approve</button>
+            <button class="btn-pending" onclick="setStatus(${u.id}, 'pending')">Pending</button>
+            <button class="btn-block" onclick="setStatus(${u.id}, 'blocked')">Block</button>
+          </td>
+        `;
+        usersBody.appendChild(tr);
+      }
+    }
+
+    async function setStatus(userId, status) {
+      const res = await fetch(`/api/admin/users/${userId}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${getToken()}`
+        },
+        body: JSON.stringify({ status })
+      });
+      if (res.ok) {
+        loadUsers();
+      } else {
+        const data = await res.json();
+        msgEl.textContent = data.message || "Update failed";
+      }
+    }
+
+    document.getElementById("loginBtn").addEventListener("click", async () => {
+      msgEl.textContent = "";
+      const email = document.getElementById("email").value.trim();
+      const password = document.getElementById("password").value;
+
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        msgEl.textContent = data.message || "Login failed";
+        return;
+      }
+      if (data.user.role !== "admin") {
+        msgEl.textContent = "This account is not an Admin.";
+        return;
+      }
+      localStorage.setItem("dda_admin_token", data.token);
+      loginSection.style.display = "none";
+      dashboardSection.style.display = "block";
+      loadUsers();
+    });
+
+    document.getElementById("refreshBtn").addEventListener("click", loadUsers);
+    document.getElementById("logoutBtn").addEventListener("click", () => {
+      localStorage.removeItem("dda_admin_token");
+      loginSection.style.display = "flex";
+      dashboardSection.style.display = "none";
+    });
+
+    if (getToken()) {
+      loginSection.style.display = "none";
+      dashboardSection.style.display = "block";
+      loadUsers();
+    }
+  </script>
+</body>
+</html>
